@@ -1727,6 +1727,7 @@ class RadiationEmulatorInference:
                              phi_values: np.ndarray,
                              mask: bool=True,
                              t234: bool=True,
+                             delta_z: float=0.1,  # in GeV^{-1}
                              ) -> (np.ndarray, np.ndarray, np.ndarray, np.ndarray):
         """
         Computes a complete grid of NN outputs, with broadcasting harmonics
@@ -1751,6 +1752,7 @@ class RadiationEmulatorInference:
             alongside the computed spectrum, for drop-in parity with
             entry points B/C.
         """
+        num_steps = delta_z // DELTA_Z
         x_values = np.asarray(x_values)
         k_perp_values = np.asarray(k_perp_values)
         phi_values = np.asarray(phi_values)
@@ -1759,9 +1761,14 @@ class RadiationEmulatorInference:
         # every pair here is unique, so we query the network exactly once per pair.
         kperp_grid2d, x_grid2d = np.meshgrid(k_perp_values, x_values, indexing='ij')  # (n_kperp, n_x)
 
-        A0_flat, A1_flat, A2_flat = self._predict_harmonics_masked(
-            x_grid2d.ravel(), kperp_grid2d.ravel(), E, z0, u_perp, mu, mask=mask, t234=t234
-        )
+        A0_flat = np.zeros_like(kperp_grid2d.ravel())
+        A1_flat = np.zeros_like(kperp_grid2d.ravel())
+        A2_flat = np.zeros_like(kperp_grid2d.ravel())
+        for i in np.arange(0, num_steps):
+            A0_flat_this, A1_flat_this, A2_flat_this = self._predict_harmonics_masked(
+                x_grid2d.ravel(), kperp_grid2d.ravel(), E, z0 + i*DELTA_Z, u_perp, mu, mask=mask, t234=t234
+            )
+            A0_flat = A0_flat + A0_flat_this
         A0_2d = A0_flat.reshape(x_grid2d.shape)
         A1_2d = A1_flat.reshape(x_grid2d.shape)
         A2_2d = A2_flat.reshape(x_grid2d.shape)
