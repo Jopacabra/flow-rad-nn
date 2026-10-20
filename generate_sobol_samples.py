@@ -57,7 +57,7 @@ DTAU_GEV = 0.1 / HBARC
 ###################
 # Independent (unconditioned) ranges
 MU_RANGE     = (0.15, 1.6)     # mu    (GeV)
-Z0_RANGE     = (0.0, 50.0)    # z0    (1/GeV)
+Z0_RANGE     = (0.0, 100.0)    # z0    (1/GeV)
 UPERP_RANGE  = (0.0, 0.999)    # u_perp (unitless)
 
 # E is log-uniform, but its *lower* bound is lifted above mu by a safety
