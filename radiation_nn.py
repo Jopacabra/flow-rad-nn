@@ -7,10 +7,14 @@ from a fast probe in a transversely flowing quark gluon plasma using precomputed
 Specifically, the model outputs the two fourier harmonics A0 and A1 of the leading term. Broadcasting A0 + A1 cos(phi)
 recovers the leading term of
 
-(1/CR) * (1/E) * (1/rho0) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
+(1/CR) * x^2 * E * (1/rho0) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
 
 The deployment function is `compute_dNdxd2k_grid`, which applies numerical integrators for the three sub-eikonal terms
-and sums them with the broadcasted NN result.
+and sums them with the broadcasted NN result. This and the sister functions then return
+
+(1/CR) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
+
+with the kinematic factors applied.
 
 The transformations and normalization are specialized to reproduce the huge dynamic range of values while
 keeping weights small. The model architecture incorporates a physics-informed UV power law envelope that sets in
@@ -1715,7 +1719,7 @@ class RadiationEmulatorInference:
     # Generate a grid from flat (x, k_perp, phi) lists
     def compute_dNdxd2k_grid(self,
                              E: float,
-                             z0: float,
+                             z0: float,  # In GeV^{-1}
                              u_perp: float,
                              mu: float,
                              x_values: np.ndarray,
@@ -1765,7 +1769,7 @@ class RadiationEmulatorInference:
         # Reconstruct full angular dependence via broadcasting -- shape (n_kperp, n_phi, n_x)
         cos_phi = np.cos(phi_values)[None, :, None]
         cos_2phi = np.cos(2*phi_values)[None, :, None]
-        N_nn = A0_2d[:, None, :] + A1_2d[:, None, :] * cos_phi + A2_2d[:, None, :] * cos_2phi
+        Ix_nn = A0_2d[:, None, :] + A1_2d[:, None, :] * cos_phi + A2_2d[:, None, :] * cos_2phi
 
         # Build the equivalent full 3D meshgrid for return -- cheap compared to
         # the network evaluation we just avoided doing on it directly.
@@ -1774,6 +1778,7 @@ class RadiationEmulatorInference:
         )
 
         # Returned grid is (k_perp, phi, x), differential in x and d^2k_perp
+        N_nn = (1 / ((x_grid3d ** 2) * E)) * Ix_nn
         return N_nn, kperp_grid3d, phi_grid3d, x_grid3d
 
     # Generate a grid from a 3D meshgrid, x & k_perp constant along phi axis
@@ -1840,7 +1845,8 @@ class RadiationEmulatorInference:
         A1_slice = np.expand_dims(A1_slice, axis=phi_axis)
         A2_slice = np.expand_dims(A2_slice, axis=phi_axis)
 
-        N_nn = A0_slice + A1_slice * np.cos(phi_grid3d) + A2_slice * np.cos(2 * phi_grid3d)
+        I_nn = A0_slice + A1_slice * np.cos(phi_grid3d) + A2_slice * np.cos(2 * phi_grid3d)
+        N_nn = (1/(E * x_grid3d **2)) * I_nn
         return N_nn, k_perp_grid3d, phi_grid3d, x_grid3d
 
     # Generate a grid for an arbitrary 3D meshgrid, no guaranteed degeneracy
@@ -1892,7 +1898,8 @@ class RadiationEmulatorInference:
         A1 = A1_flat.reshape(shape)
         A2 = A2_flat.reshape(shape)
 
-        N_nn = A0 + A1 * np.cos(phi_grid3d) + A2 * np.cos(2 * phi_grid3d)
+        I_nn = A0 + A1 * np.cos(phi_grid3d) + A2 * np.cos(2 * phi_grid3d)
+        N_nn = (1 / (E * x_grid3d ** 2)) * I_nn
         return N_nn, k_perp_grid3d, phi_grid3d, x_grid3d
 
 
