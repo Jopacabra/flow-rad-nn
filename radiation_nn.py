@@ -1769,6 +1769,8 @@ class RadiationEmulatorInference:
                 x_grid2d.ravel(), kperp_grid2d.ravel(), E, z0 + i*DELTA_Z, u_perp, mu, mask=mask, t234=t234
             )
             A0_flat = A0_flat + A0_flat_this
+            A1_flat = A1_flat + A1_flat_this
+            A2_flat = A2_flat + A2_flat_this
         A0_2d = A0_flat.reshape(x_grid2d.shape)
         A1_2d = A1_flat.reshape(x_grid2d.shape)
         A2_2d = A2_flat.reshape(x_grid2d.shape)
