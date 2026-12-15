@@ -16,16 +16,16 @@ _EPS_OMEGA = 1e-6  # threshold for small-argument Taylor fallback (avoids inf*0 
 HBARC = 0.1973269804  # GeV * fm
 
 # High accuracy, slow
-NITN_WARMUP = 10  # Iterations for the MC integrators during "warmup"
-NITN = 50  # Number of iterations for actual integration
-NEVAL = 10000  # Number of evaluations for integration
-MCADAPT = True  # Whether to do grid adaptation -- negligible overhead, helps accuracy
-
-# Paltry accuracy, fast for testing
-# NITN_WARMUP = 0  # Iterations for the MC integrators during "warmup"
-# NITN = 3  # Number of iterations for actual integration
+# NITN_WARMUP = 10  # Iterations for the MC integrators during "warmup"
+# NITN = 50  # Number of iterations for actual integration
 # NEVAL = 10000  # Number of evaluations for integration
 # MCADAPT = True  # Whether to do grid adaptation -- negligible overhead, helps accuracy
+
+# Paltry accuracy, fast for testing
+NITN_WARMUP = 0  # Iterations for the MC integrators during "warmup"
+NITN = 3  # Number of iterations for actual integration
+NEVAL = 10000  # Number of evaluations for integration
+MCADAPT = True  # Whether to do grid adaptation -- negligible overhead, helps accuracy
 
 MCADAPT_GRIDS = False  # Whether to do grid adaptation evaluating on a grid -- Outliers ruin the grid!
 
@@ -539,7 +539,7 @@ def _direct_compute_harmonics(
     t2_q_integral = t2_analytic_qint(_qmax4, _qmax2, _mu2, _qmax2_mu2)
     A1_T2 = t2_analytic * t2_q_integral * cos_z_integral
 
-    # Term 3 -- Only A0
+    # Term 3 -- Only A0 -- already contains analytic factor
     A0_T3 = t3_elliptic(x, k_perp, None, E, mu, u_perp, z0, zf, q_max)
     
     # Term 4 -- A0 and A2
