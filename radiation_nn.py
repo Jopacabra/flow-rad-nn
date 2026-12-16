@@ -7,14 +7,16 @@ from a fast probe in a transversely flowing quark gluon plasma using precomputed
 Specifically, the model outputs the two fourier harmonics A0 and A1 of the leading term. Broadcasting A0 + A1 cos(phi)
 recovers the leading term of
 
-(1/CR) * x^2 * E * (1/rho0) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
+I = (1/CR) * x * (2pi)^2 * (1/rho0) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
+
+which is the bare integral over d^2q. See Eqs. 56 - 58 of arXiv:2406.14628, whose measure is d^2q / (2pi)^2.
 
 The deployment function is `compute_dNdxd2k_grid`, which applies numerical integrators for the three sub-eikonal terms
 and sums them with the broadcasted NN result. This and the sister functions then return
 
-(1/CR) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
+I / (x (2pi)^2) = (1/CR) * (1/rho0) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
 
-with the kinematic factors applied.
+with the kinematic factors applied. dN is a number of gluons.
 
 The transformations and normalization are specialized to reproduce the huge dynamic range of values while
 keeping weights small. The model architecture incorporates a physics-informed UV power law envelope that sets in
@@ -1598,10 +1600,9 @@ class RadiationEmulatorInference:
         already removed any duplicate (x, k_perp) pairs before calling
         this -- it queries the network once per element, unconditionally.
 
-        Applies the kinematic-domain mask (zeroing invalid points) and
-        converts the raw NN harmonics into the dN/(dx d^2k_perp)
-        normalization (divides by E*x). Still needs the Casimir factor
-        applied upstream.
+        Applies the kinematic-domain mask (zeroing invalid points). Returns
+        harmonics of the bare d^2q integral I. The entry points below divide
+        by x (2pi)^2 to get the dN/(dx d^2k_perp) normalization.
 
         Parameters
         ----------
@@ -1787,7 +1788,7 @@ class RadiationEmulatorInference:
         )
 
         # Returned grid is (k_perp, phi, x), differential in x and d^2k_perp
-        N_nn = (1 / ((x_grid3d ** 2) * E)) * Ix_nn
+        N_nn = (1 / (x_grid3d * (2 * np.pi) ** 2)) * Ix_nn
         return N_nn, kperp_grid3d, phi_grid3d, x_grid3d
 
     # Generate a grid from a 3D meshgrid, x & k_perp constant along phi axis
@@ -1855,7 +1856,7 @@ class RadiationEmulatorInference:
         A2_slice = np.expand_dims(A2_slice, axis=phi_axis)
 
         I_nn = A0_slice + A1_slice * np.cos(phi_grid3d) + A2_slice * np.cos(2 * phi_grid3d)
-        N_nn = (1/(E * x_grid3d **2)) * I_nn
+        N_nn = (1 / (x_grid3d * (2 * np.pi) ** 2)) * I_nn
         return N_nn, k_perp_grid3d, phi_grid3d, x_grid3d
 
     # Generate a grid for an arbitrary 3D meshgrid, no guaranteed degeneracy
@@ -1908,7 +1909,7 @@ class RadiationEmulatorInference:
         A2 = A2_flat.reshape(shape)
 
         I_nn = A0 + A1 * np.cos(phi_grid3d) + A2 * np.cos(2 * phi_grid3d)
-        N_nn = (1 / (E * x_grid3d ** 2)) * I_nn
+        N_nn = (1 / (x_grid3d * (2 * np.pi) ** 2)) * I_nn
         return N_nn, k_perp_grid3d, phi_grid3d, x_grid3d
 
 
