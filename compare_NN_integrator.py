@@ -141,13 +141,14 @@ def compute_nn_grid(
     Returns
     -------
     I_nn : ndarray, shape (n_kperp, n_kphi)
+        The bare d^2q integral I, as computed by the reference integrators. The emulator returns I / (x (2pi)^2).
     """
     kperp_grid, kphi_grid, x_grid = np.meshgrid(kperp_values, kphi_values, np.array([x]), indexing='ij')
     kperp_grid = kperp_grid.astype(np.float32)
     kphi_grid = kphi_grid.astype(np.float32)
     x_grid = x_grid.astype(np.float32)
 
-    I_nn, _, _, _ = emulator.compute_dNdxd2k_grid_phi_mesh(
+    dN_nn, _, _, _ = emulator.compute_dNdxd2k_grid_phi_mesh(
                                       E=E,
                                       z0=z0,
                                       u_perp=u_perp,
@@ -159,7 +160,7 @@ def compute_nn_grid(
                                       mask=False,
                                       t234=full,
                                       )
-    return I_nn[:,:,0]
+    return x * (2 * np.pi) ** 2 * dN_nn[:,:,0]
 
 
 def compute_nn_grid_summed(
@@ -385,7 +386,7 @@ def main():
 
     # --- x-slice rows ---
     # Only used to establish the global x-domain bounds for the eps-padded endpoints
-    x_min, x_max, _, _, _ = kinematic_domain(0, args.E, args.mu)
+    x_min, x_max, _, _, _ = kinematic_domain(0, args.E, args.mu, args.u_perp)
     eps = 1e-2
     args.x_values.insert(0, x_min + eps)  # add minimum x
     args.x_values.append(x_max - eps)  # add maximum x
@@ -397,7 +398,7 @@ def main():
         for x_val in args.x_values:
             print(f"\n--- x = {x_val} ---")
             # Recompute BOTH bounds at this x_val -- kperp_min depends on x too
-            _, _, kperp_min, kperp_max_sq, _ = kinematic_domain(x_val, args.E, args.mu)
+            _, _, kperp_min, kperp_max_sq, _ = kinematic_domain(x_val, args.E, args.mu, args.u_perp)
             kperp_max = np.sqrt(kperp_max_sq)
             print(f"kperp_min = {kperp_min:.3f} GeV, kperp_max = {kperp_max:.3f} GeV")
             x_params = dict(params, x=x_val)
@@ -441,8 +442,7 @@ def main():
                 Kperp_grid, Phi_grid = np.meshgrid(kperp_values, kphi_values, indexing='ij')
 
                 # Precompute qintegrals
-                q_max = np.sqrt(3 * args.E * args.mu)
-                qints = precompute_t234_qintegrals(args.E, args.mu, args.u_perp, q_max)
+                qints = precompute_t234_qintegrals(args.E, args.mu, args.u_perp)
 
                 # Batched numerical integrator call for the remaining points, summing to collapse x axis
                 A0_234, A1_234, A2_234 = compute_t234_harmonics_grid(

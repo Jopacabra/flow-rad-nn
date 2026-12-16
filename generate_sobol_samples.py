@@ -8,10 +8,10 @@ an independent HDF5 file. Merge outputs afterwards with merge.py.
 Sampling strategy
 ------------------
 mu, E, z0, u_perp are independent. x and k_perp are kinematically bounded:
-given the Sobol unit-cube point, mu and E are mapped first, then x is mapped
-log-uniformly within its (mu, E)-dependent window [mu/E, 1-mu/E], then k_perp
-is mapped log-uniformly within its (x, E, mu)-dependent window
-[mu, kperp_max(x,E,mu)] using the exact same kinematic_domain() used by
+given the Sobol unit-cube point, mu, u_perp and E are mapped first, then x is
+mapped log-uniformly within its (mu, E, u_perp)-dependent window, then k_perp
+is mapped log-uniformly within its (x, E, mu, u_perp)-dependent window
+[mu, kperp_max(x,E,mu,u_perp)] using the exact same kinematic_domain() used by
 training/deployment (radiation_nn.py). This guarantees every generated
 point is kinematically valid by construction, instead of relying on a
 fixed rectangular box in k_perp (or x) that we have to trim down to the
@@ -39,7 +39,7 @@ import h5py
 from pathlib import Path
 from scipy.stats import qmc
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from integration import integrate_analytic_z_brutemc_t1 as integrate_point
+from integration import integrate_analytic_z_brutemc_t1 as integrate_point, cut_energy, CUT_CONVENTION
 from radiation_nn import kinematic_domain  # single source of truth for the valid (x, k_perp) domain
 
 
@@ -60,13 +60,15 @@ MU_RANGE     = (0.15, 1.6)     # mu    (GeV)
 Z0_RANGE     = (0.0, 155.0)    # z0    (1/GeV), ~ 30 fm
 UPERP_RANGE  = (0.0, 0.999)    # u_perp (unitless)
 
-# E is log-uniform, but its *lower* bound is lifted above mu by a safety
+# The energy that sets the kinematic cuts, p . u = E / sqrt(1 - u_perp^2), is sampled in the range below, and E follows
+# from it. (E and u_perp are given in the frame where the fluid has no velocity along the parton.)
+# It is log-uniform, but its *lower* bound is lifted above mu by a safety
 # margin so that x_min = mu/E never gets uncomfortably close to x_max = 1-mu/E.
 # (Guards against a vanishingly small/degenerate x window at low E, high mu.)
-E_ABS_RANGE     = (1.0, 150.0)       # absolute floor/ceiling on E (GeV)
-E_OVER_MU_MARGIN = 2.0 * np.sqrt(2)  # Our bounds => for there to be any valid region, E >= 2 * sqrt(2) * mu
+E_ABS_RANGE     = (1.0, 150.0)       # absolute floor/ceiling on p . u (GeV)
+E_OVER_MU_MARGIN = 2.0 * np.sqrt(2)  # Our bounds => for there to be any valid region, p . u >= 2 * sqrt(2) * mu
 E_BOUNDARY_EPS   = 1e-6              # tiny relative pad so we sample arbitrarily close to, but never exactly on,
-                                     # the zero-measure E=2*mu edge (avoids float degeneracy in kperp window)
+                                     # the zero-measure p.u=2*sqrt(2)*mu edge (avoids float degeneracy in kperp window)
 
 # x and k_perp are not given fixed ranges here -- they are derived
 # per-point from (mu, E) and (x, mu, E) respectively, log-uniformly within
@@ -134,33 +136,33 @@ def sobol_batch(n_points: int, batch_id: int) -> np.ndarray:
     # --- mu: independent, linear-uniform ---
     mu = MU_RANGE[0] + u[:, 0] * (MU_RANGE[1] - MU_RANGE[0])
 
-    # --- E: log-uniform. Lower bound is the EXACT kinematic boundary
-    #     E = 2*sqrt(2)*mu (below which NO x gives a non-empty k_perp
+    # --- z0, u_perp: independent, linear-uniform ---
+    z0 = Z0_RANGE[0] + u[:, 4] * (Z0_RANGE[1] - Z0_RANGE[0])
+    u_perp = UPERP_RANGE[0] + u[:, 5] * (UPERP_RANGE[1] - UPERP_RANGE[0])
+
+    # --- E: p . u is log-uniform. Lower bound is the EXACT kinematic boundary
+    #     p . u = 2*sqrt(2)*mu (below which NO x gives a non-empty k_perp
     #     window at all -- see kinematic_domain), nudged up by a tiny
     #     relative epsilon to avoid landing exactly on the zero-measure
     #     edge. ---
     E_lo = np.maximum(E_ABS_RANGE[0], E_OVER_MU_MARGIN * mu * (1.0 + E_BOUNDARY_EPS))
     E_hi = np.maximum(np.full_like(E_lo, E_ABS_RANGE[1]), E_lo * 1.001)
-    E = _log_uniform(u[:, 1], E_lo, E_hi)
+    E = _log_uniform(u[:, 1], E_lo, E_hi) / cut_energy(1.0, u_perp)
 
     # --- x: log-uniform within the EXACT kinematic window. Pull x_min/x_max
     #     straight from kinematic_domain rather than re-deriving them here,
     #     so this can never drift out of sync with the formula used by
     #     training (_scan_file) and deployment masking again. ---
-    x_min, x_max, _, _, _ = kinematic_domain(np.full_like(E, 0.5), E, mu)
+    x_min, x_max, _, _, _ = kinematic_domain(np.full_like(E, 0.5), E, mu, u_perp)
     # (x argument above is a dummy -- x_min/x_max don't depend on x itself)
     x_lo, x_hi = _inset_log_window(x_min, x_max)
     x = _log_uniform(u[:, 2], x_lo, x_hi)
 
     # --- k_perp: log-uniform within the exact kinematic window ---
-    _, _, kperp_min, kperp_max_sq, valid = kinematic_domain(x, E, mu)
+    _, _, kperp_min, kperp_max_sq, valid = kinematic_domain(x, E, mu, u_perp)
     kperp_max = np.sqrt(np.clip(kperp_max_sq, a_min=(kperp_min ** 2) * 1.0001, a_max=None))
     kp_lo, kp_hi = _inset_log_window(kperp_min, kperp_max)
     k_perp = _log_uniform(u[:, 3], kp_lo, kp_hi)
-
-    # --- z0, u_perp: independent, linear-uniform (unchanged) ---
-    z0 = Z0_RANGE[0] + u[:, 4] * (Z0_RANGE[1] - Z0_RANGE[0])
-    u_perp = UPERP_RANGE[0] + u[:, 5] * (UPERP_RANGE[1] - UPERP_RANGE[0])
 
     points = np.column_stack([x, k_perp, E, z0, u_perp, mu])
 
@@ -271,11 +273,13 @@ def run_batch(n_points: int, batch_id: int, n_workers: int, output_file: str):
         f.attrs["n_samples"]  = len(pts_full)
         f.attrs["HBARC"]      = HBARC
         f.attrs["dtau_fm"]    = 0.1
+        f.attrs["cuts"]       = CUT_CONVENTION
         f.attrs["description"] = (
             "Sobol-sampled training data for radiation PINN, with x and k_perp "
             "drawn log-uniformly WITHIN THE EXACT KINEMATIC WINDOW conditioned "
-            "on each point's (E, mu) -- not a fixed rectangular box. E is sampled "
-            "down to the exact x_min=x_max boundary (E=2*mu). "
+            "on each point's (E, mu, u_perp) -- not a fixed rectangular box. "
+            "E and u_perp are in the frame with u_z = 0. All cuts (x, k_perp, q) use p.u = E / sqrt(1 - u_perp^2), "
+            "which is sampled down to the exact x_min=x_max boundary (2*sqrt(2)*mu). "
             "zf is hardcoded as z0 + 0.1/HBARC (dtau=0.1 fm) and stored for reference only. "
             "CF factor NOT included (multiply by 4/3 quarks, 3 gluons at runtime)."
             "A1 is derived via difference -- A1 error is quadratic sum of error on A0 and error on A0+A1."

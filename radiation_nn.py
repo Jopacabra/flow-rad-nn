@@ -18,6 +18,9 @@ I / (x (2pi)^2) = (1/CR) * (1/rho0) * (1/g^6) * (2 (2pi)^3) * dN/(dx d^2k_perp)
 
 with the kinematic factors applied. dN is a number of gluons.
 
+E, z0 and u_perp are given in the frame where the fluid has no velocity along the parton (u_z = 0). The kinematic cuts are
+part of the emulator. They are set by p . u = E / sqrt(1 - u_perp^2), see `integration.cut_energy`.
+
 The transformations and normalization are specialized to reproduce the huge dynamic range of values while
 keeping weights small. The model architecture incorporates a physics-informed UV power law envelope that sets in
 at a learnable large k_perp.
@@ -167,7 +170,7 @@ def compute_input_features(x: np.ndarray, k_perp: np.ndarray, E: np.ndarray, z0:
 ################################
 # Kinematic Regime of Interest #
 ################################
-def kinematic_domain(x, E, mu):
+def kinematic_domain(x, E, mu, u_perp):
     """
     Single source for the physically valid (x, k_perp) domain.
     Edit ONLY here if cuts change. Used identically by:
@@ -177,58 +180,65 @@ def kinematic_domain(x, E, mu):
       - RadiationEmulatorInference.compute_dNdxd2k_grid() [deployment masking]
       - Deployment logic to determine where to call the NN (via `valid`)
 
-    x, E, mu may independently be python floats, numpy arrays, or torch
+    E and u_perp are given in the frame where u_z = 0. The cuts are set by the
+    energy in the fluid's rest frame, p . u = E / sqrt(1 - u_perp^2), so that
+    they do not depend on the frame. If E already is p . u, pass u_perp = 0.
+
+    x, E, mu, u_perp may independently be python floats, numpy arrays, or torch
     tensors. If any one of them is a torch.Tensor, all
     computation is done in torch, on that tensor's device/dtype (priority:
-    x > E > mu if more than one is a tensor). Otherwise everything is done
+    x > E > mu > u_perp if more than one is a tensor). Otherwise everything is done
     in numpy.
 
     Returns
     -------
     x_min, x_max     : kinematic bounds on x, including constraint that
                         kperp_min_sq > kperp_max_sq
-    kperp_min        : mu, broadcast to the common (x, E, mu) shape
-    kperp_max_sq     : min(x,1-x)^2 * E^2 - mu^2 (meaningful only where valid)
+    kperp_min        : mu, broadcast to the common (x, E, mu, u_perp) shape
+    kperp_max_sq     : min(x,1-x)^2 * (p . u)^2 - mu^2 (meaningful only where valid)
     valid            : bool mask -- True iff a nonempty k_perp window exists
     """
     # Decide whether to use torch or numpy, based on if any inputs are torch tensors
-    tensors = [a for a in (x, E, mu) if isinstance(a, torch.Tensor)]
+    tensors = [a for a in (x, E, mu, u_perp) if isinstance(a, torch.Tensor)]
     use_torch = len(tensors) > 0
 
     if use_torch:
-        # Priority order x > E > mu for picking the reference dtype/device,
+        # Priority order x > E > mu > u_perp for picking the reference dtype/device,
         # so gradients / device placement follow the "primary" variable.
-        ref = next(a for a in (x, E, mu) if isinstance(a, torch.Tensor))
+        ref = tensors[0]
         x = torch.as_tensor(x, dtype=ref.dtype, device=ref.device)
         E = torch.as_tensor(E, dtype=ref.dtype, device=ref.device)
         mu = torch.as_tensor(mu, dtype=ref.dtype, device=ref.device)
+        u_perp = torch.as_tensor(u_perp, dtype=ref.dtype, device=ref.device)
         minimum, maximum = torch.minimum, torch.maximum
         ones_like = torch.ones_like
     else:
         x = np.asarray(x, dtype=float)
         E = np.asarray(E, dtype=float)
         mu = np.asarray(mu, dtype=float)
+        u_perp = np.asarray(u_perp, dtype=float)
         minimum, maximum = np.minimum, np.maximum
         ones_like = np.ones_like
 
     sqrt2 = 2.0 ** 0.5  # plain python float broadcasts fine in both backends
+    E_cut = integration.cut_energy(E, u_perp)
 
     # Kinematic bounds on x
-    # x_min = mu / (2 * E)  # true minimum plasmon-frequency bound
-    x_min = sqrt2 * mu / E  # Practically, the tighter bound is kperp_min < kperp_max
+    # x_min = mu / (2 * E_cut)  # true minimum plasmon-frequency bound
+    x_min = sqrt2 * mu / E_cut  # Practically, the tighter bound is kperp_min < kperp_max
     x_max = 1.0 - x_min
 
     # k_perp window
     kperp_min_sq = mu ** 2
-    kperp_max_sq = minimum(x ** 2, (1 - x) ** 2) * E ** 2 - mu ** 2
+    kperp_max_sq = minimum(x ** 2, (1 - x) ** 2) * E_cut ** 2 - mu ** 2
     kperp_max_sq = maximum(kperp_min_sq, kperp_max_sq)
 
-    # Broadcast kperp_min to the common shape of (x, E, mu)
+    # Broadcast kperp_min to the common shape of (x, E, mu, u_perp)
     # since x_min/x_max/kperp_max_sq already reflect that full broadcast.
     kperp_min = mu * ones_like(kperp_max_sq)
 
     # Validity mask
-    valid = (E > mu) & (x > x_min) & (x < x_max) & (kperp_max_sq > kperp_min_sq)
+    valid = (E_cut > mu) & (x > x_min) & (x < x_max) & (kperp_max_sq > kperp_min_sq)
 
     if isinstance(valid, bool):  # Return scalars if we have a single value.
         x_min = float(x_min.item())
@@ -238,6 +248,15 @@ def kinematic_domain(x, E, mu):
         valid = bool(valid)
 
     return x_min, x_max, kperp_min, kperp_max_sq, valid
+
+
+def check_cut_convention(found, path: str, hint: str):
+    """Refuse files whose kinematic cuts are not the ones of this code. Files from before the change have no entry."""
+    if isinstance(found, bytes):
+        found = found.decode()
+    if found != integration.CUT_CONVENTION:
+        raise ValueError(f"{path} was made with kinematic cuts '{found or 'E'}', but this code uses "
+                         f"'{integration.CUT_CONVENTION}'. {hint}")
 
 
 ###########
@@ -278,6 +297,8 @@ class RadiationDataset(Dataset):
     ######################
     def _scan_file(self):
         with h5py.File(self.data_file, 'r') as f:
+            check_cut_convention(f.attrs.get('cuts'), self.data_file, "Convert it with convert_cuts.py.")
+
             # Get dataset feature names from the file
             self.RAW_FEATURE_NAMES = sorted(key for key in f.keys() if isinstance(f[key], h5py.Dataset))
             print(f"  Found {len(self.RAW_FEATURE_NAMES)} features in dataset:")
@@ -327,7 +348,7 @@ class RadiationDataset(Dataset):
         # Mask off any points outside the kinematic bounds
         print("  Filtering kinematic ranges ...")
         x_min, x_max, kperp_min, kperp_max_sq, valid_np = kinematic_domain(
-            raw_cols['x'], raw_cols['E'], raw_cols['mu']
+            raw_cols['x'], raw_cols['E'], raw_cols['mu'], raw_cols['u_perp']
         )
         kperp_ok_domain = (
                 valid_np
@@ -625,6 +646,7 @@ class RadiationEmulator(nn.Module):
     IDX_X      = RadiationDataset.FEATURE_NAMES.index('ln(x)')
     IDX_E      = RadiationDataset.FEATURE_NAMES.index('ln(E)')
     IDX_Z0     = RadiationDataset.FEATURE_NAMES.index('z0')
+    IDX_U_PERP = RadiationDataset.FEATURE_NAMES.index('u_perp')
 
     def __init__(
             self,
@@ -838,7 +860,8 @@ class RadiationEmulator(nn.Module):
         mu = x_norm[:, self.IDX_MU] * self.X_std[self.IDX_MU] + self.X_mean[self.IDX_MU]
 
         # Kinematic cuts
-        x_min, x_max, kperp_min, kperp_max_sq, valid = kinematic_domain(x, E, mu)  # Kinematic cuts
+        u_perp = x_norm[:, self.IDX_U_PERP] * self.X_std[self.IDX_U_PERP] + self.X_mean[self.IDX_U_PERP]
+        x_min, x_max, kperp_min, kperp_max_sq, valid = kinematic_domain(x, E, mu, u_perp)  # Kinematic cuts
 
         # Learnable exponent, bounded by P_MIN and P_MAX
         p = self.P_MIN + (self.P_MAX - self.P_MIN) * torch.sigmoid(self.raw_p)  # (2,)
@@ -1103,6 +1126,7 @@ def save_training_checkpoint(
         'scheduler_state_dict': scheduler.state_dict(),
         'best_val_loss': best_val_loss,
         'patience_counter': patience_counter,
+        'cuts': integration.CUT_CONVENTION,
     }, path)
     # print(f"  [checkpoint] Saved training state at epoch {epoch + 1} → {path}")
 
@@ -1119,6 +1143,7 @@ def load_training_checkpoint(
     """
     print(f"Resuming from checkpoint: {path}")
     ckpt = torch.load(path, map_location=device, weights_only=True)
+    check_cut_convention(ckpt.get('cuts'), path, "Use another --checkpoint-file, or --no-resume, which deletes this one.")
     # Strip both torch.compile's '_orig_mod.' and DataParallel's 'module.' prefixes.
     # Checkpoints are always stored in bare (unwrapped) format, so we load into
     # the bare model first, then let DataParallel/compile wrap it afterwards.
@@ -1421,6 +1446,7 @@ def train_model(config: TrainingConfig):
                             'n_harmonics_dz': config.n_harmonics_dz,
                         },
                         'feature_names': dataset.FEATURE_NAMES,
+                        'cuts': integration.CUT_CONVENTION,
                         'epoch': epoch,
                         'val_loss': best_val_loss,
                     }, config.model_file)
@@ -1462,6 +1488,7 @@ def train_model(config: TrainingConfig):
 class RadiationEmulatorInference:
     def __init__(self, model_file: str = "data/radiation_emulator.pt", device="cpu", compile=False, quiet=False):
         checkpoint = torch.load(model_file, map_location=device, weights_only=True)
+        check_cut_convention(checkpoint.get('cuts'), model_file, "Retrain it on data with the new cuts.")
         model_config = checkpoint['config']
 
         self.model = RadiationEmulator(
@@ -1637,7 +1664,7 @@ class RadiationEmulatorInference:
             # Add the numerical integration results for terms 2, 3, & 4
 
             # Precompute qintegrals
-            q_max = np.sqrt(3 * E * mu)
+            q_max = integration.q_cut(E, mu, u_perp)
             qints = integration.precompute_t234_qintegrals(E, mu, u_perp, q_max)
 
             # Batched numerical integrator call for the remaining points, summing to collapse x axis
@@ -1651,7 +1678,7 @@ class RadiationEmulatorInference:
 
         if mask:
             # Kinematic cuts -- scalar E/mu broadcast fine against the x_flat array
-            x_min, x_max, kperp_min, kperp_max_sq, valid = kinematic_domain(x_flat, E, mu)
+            x_min, x_max, kperp_min, kperp_max_sq, valid = kinematic_domain(x_flat, E, mu, u_perp)
             kperp_max = np.sqrt(np.clip(kperp_max_sq, 0.0, None))
             valid = valid & (kperp_flat > kperp_min) & (kperp_flat < kperp_max)
 

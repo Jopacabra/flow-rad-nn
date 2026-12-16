@@ -33,6 +33,15 @@ def merge(input_files: list[str], output_file: str):
                 f"({dataset_names}) and {fname} ({names})"
             )
 
+    # The kinematic cuts are built into the integrals, so files with different cuts must not be mixed
+    cuts = set()
+    for fname in input_files:
+        with h5py.File(fname, 'r') as f:
+            cuts.add(f.attrs.get('cuts'))
+    if len(cuts) > 1:
+        raise ValueError(f"Input files have different kinematic cuts: {cuts}. Convert the old ones with convert_cuts.py.")
+    cuts = cuts.pop()
+
     print(f"Detected datasets: {dataset_names}")
 
     arrays = {key: [] for key in dataset_names}
@@ -59,6 +68,8 @@ def merge(input_files: list[str], output_file: str):
             f.create_dataset(key, data=full, chunks=(65_536), compression=None)  # Align chunks to batch reads
         f.attrs['n_samples'] = total_original
         f.attrs['n_original'] = total_original
+        if cuts is not None:
+            f.attrs['cuts'] = cuts
         f.attrs['source_files'] = [str(fn) for fn in input_files]
 
     print(f"Done. Total samples (no mirror): {total_original}")

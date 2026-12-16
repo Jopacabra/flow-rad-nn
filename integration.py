@@ -30,6 +30,28 @@ MCADAPT = True  # Whether to do grid adaptation -- negligible overhead, helps ac
 MCADAPT_GRIDS = False  # Whether to do grid adaptation evaluating on a grid -- Outliers ruin the grid!
 
 
+##################
+# Kinematic cuts #
+##################
+"""
+E, z and u_perp are always given in the frame of the derivation (https://arxiv.org/abs/2406.14628), where the fluid has no
+velocity along the parton: u_z = 0. The limits on q, k_perp and x are not part of that derivation. Their effect must not
+depend on the frame, so they use the parton's energy in the fluid's rest frame, p . u = E / sqrt(1 - u_perp^2), written here
+in terms of E and u_perp. Phases and amplitudes always contain E itself.
+"""
+CUT_CONVENTION = "p.u"  # Stored in data files and models. Files without it have cuts at E instead.
+
+
+def cut_energy(E, u_perp):
+    """Energy that sets the limits on q, k_perp and x: p . u. Accepts floats, numpy arrays and torch tensors."""
+    return E / (1.0 - u_perp ** 2) ** 0.5
+
+
+def q_cut(E, mu, u_perp):
+    """Upper limit of the integral over the momentum transfer q."""
+    return (3.0 * cut_energy(E, u_perp) * mu) ** 0.5
+
+
 #####################
 # Special Functions #
 #####################
@@ -76,7 +98,7 @@ class _IntegrandParams:
         self.kk = kk
         self.ku = kx * ux
         self.uu = ux * ux
-        self.q_lim = np.sqrt(3.0 * E * mu)
+        self.q_lim = q_cut(E, mu, u_perp)
         return self
 
 @vegas.batchintegrand
@@ -563,7 +585,7 @@ def integrate_harmonics(x, k_perp, E, mu, u_perp, z0, zf):
     """
 
     # Collect grid-wide derived property arrays
-    q_max = np.sqrt(3 * E * mu)
+    q_max = q_cut(E, mu, u_perp)
     _mu2 = mu ** 2
     _mu4 = mu ** 4
     _qmax2 = q_max ** 2
@@ -603,7 +625,7 @@ def precompute_t234_qintegrals(E, mu, u_perp, q_max=None):
     dict with keys 't2_qint', 't3_qint', 't4_qint', 'q_max'
     """
     if q_max is None:
-        q_max = np.sqrt(3.0 * E * mu)
+        q_max = q_cut(E, mu, u_perp)
 
     mu2 = mu ** 2
     qmax2 = q_max ** 2
@@ -836,7 +858,7 @@ def get_grid_harmonics(N_x, N_k_perp, N_k_phi, E, mu, u_perp, z0, zf):
         arrays of shape (N_x, N_k_perp, N_k_phi).
     """
     # Collect grid-wide derived property arrays
-    q_max = np.sqrt(3 * E * mu)
+    q_max = q_cut(E, mu, u_perp)
     uu = u_perp ** 2
     _mu2 = mu ** 2
     _mu4 = mu ** 4
@@ -960,7 +982,7 @@ def get_grid_explicit(N_x, N_k_perp, N_k_phi, E, mu, u_perp, z0, zf,
 
 
 def get_grid_harmonics_fast(N_x, N_k_perp, N_k_phi, E, mu, u_perp, z0, zf):
-    q_max = np.sqrt(3 * E * mu)
+    q_max = q_cut(E, mu, u_perp)
     x_min, x_max = mu / E, 1 - mu / E
     x_values = np.logspace(np.log10(x_min), np.log10(x_max), N_x)
     k_perp_values = np.linspace(mu, 5.0, N_k_perp)
